@@ -1,0 +1,446 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<title>neural-follow — API demo</title>
+<style>
+  :root {
+    --bg: #0d1117;
+    --panel: #161b22;
+    --panel-2: #1f2630;
+    --border: #30363d;
+    --text: #e6edf3;
+    --muted: #7d8590;
+    --accent: #58a6ff;
+    --accent-2: #2f81f7;
+    --green: #3fb950;
+    --red: #f85149;
+    --yellow: #d29922;
+    --purple: #bc8cff;
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; padding: 0;
+    background: var(--bg); color: var(--text);
+    font-family: -apple-system, "Segoe UI", Roboto, sans-serif;
+  }
+  header {
+    display: flex; justify-content: space-between; align-items: center;
+    padding: 16px 24px; border-bottom: 1px solid var(--border);
+    background: var(--panel); flex-wrap: wrap; gap: 12px;
+  }
+  header h1 { margin: 0; font-size: 20px; font-weight: 600; }
+  header .sub { color: var(--muted); font-size: 13px; margin-left: 12px; }
+  header a { color: var(--accent); text-decoration: none; font-size: 14px; }
+  header a:hover { text-decoration: underline; }
+
+  .status {
+    display: inline-flex; align-items: center; gap: 8px;
+    padding: 4px 12px; border-radius: 999px; font-size: 13px;
+    background: var(--panel-2); border: 1px solid var(--border);
+  }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
+  .dot.on { background: var(--green); box-shadow: 0 0 8px var(--green); }
+  .dot.off { background: var(--red); }
+
+  main {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 420px;
+    gap: 24px; padding: 24px; max-width: 1500px; margin: 0 auto;
+  }
+  @media (max-width: 900px) { main { grid-template-columns: 1fr; } }
+
+  .stream-card {
+    background: var(--panel); border: 1px solid var(--border);
+    border-radius: 12px; padding: 16px; position: relative;
+  }
+  .stream-card img {
+    width: 100%; border-radius: 8px; display: block;
+    background: #000; aspect-ratio: 4/3; object-fit: contain;
+  }
+  .stream-toolbar { display: flex; gap: 8px; margin-bottom: 12px; flex-wrap: wrap; align-items: center; }
+
+  .panel {
+    background: var(--panel); border: 1px solid var(--border);
+    border-radius: 12px; padding: 16px; margin-bottom: 16px;
+  }
+  .panel-head {
+    display: flex; justify-content: space-between; align-items: center;
+    margin-bottom: 12px;
+  }
+  .panel-head h3 {
+    margin: 0; font-size: 13px; text-transform: uppercase;
+    color: var(--muted); letter-spacing: 0.5px;
+  }
+
+  .ep {
+    font-family: "JetBrains Mono", Consolas, monospace;
+    font-size: 11px; padding: 3px 8px; border-radius: 4px;
+    border: 1px solid var(--border); background: var(--panel-2);
+    white-space: nowrap;
+  }
+  .ep.get  { color: #79c0ff; border-color: #1f6feb; }
+  .ep.post { color: var(--green); border-color: #238636; }
+  .ep.ws   { color: var(--purple); border-color: #6e40c9; }
+
+  button {
+    background: var(--panel-2); color: var(--text); border: 1px solid var(--border);
+    padding: 8px 14px; border-radius: 6px; cursor: pointer; font-size: 13px;
+    transition: all 0.15s;
+  }
+  button:hover { background: #2d333b; border-color: var(--accent); }
+  button.active { background: var(--accent-2); border-color: var(--accent-2); color: white; }
+  button.danger { color: var(--red); }
+  button.danger:hover { background: var(--red); color: white; border-color: var(--red); }
+  button .ep { margin-left: 6px; opacity: 0.7; }
+
+  .gesture-display {
+    text-align: center; padding: 24px 8px;
+    background: var(--panel-2); border-radius: 8px;
+  }
+  .gesture-big { font-size: 42px; font-weight: 700; color: var(--accent); margin: 0; }
+  .gesture-label { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: 0.5px; margin-top: 4px; }
+
+  .stats { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .stat { background: var(--panel-2); padding: 10px; border-radius: 6px; text-align: center; }
+  .stat-value { font-size: 20px; font-weight: 600; }
+  .stat-label { color: var(--muted); font-size: 11px; margin-top: 2px; }
+
+  .upload-area {
+    border: 2px dashed var(--border); border-radius: 8px;
+    padding: 20px; text-align: center; cursor: pointer; transition: border-color 0.15s;
+  }
+  .upload-area:hover, .upload-area.drag { border-color: var(--accent); background: var(--panel-2); }
+  .upload-area input { display: none; }
+  .upload-area .hint { color: var(--muted); font-size: 12px; margin-top: 4px; }
+
+  #upload-result { margin-top: 12px; max-width: 100%; border-radius: 8px; display: none; }
+
+  pre {
+    background: #010409; border: 1px solid var(--border); border-radius: 6px;
+    padding: 10px; font-size: 11px; max-height: 220px; overflow: auto; margin: 0;
+    color: #c9d1d9; font-family: "JetBrains Mono", Consolas, monospace;
+  }
+
+  .gestures-grid {
+    display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px;
+  }
+  .gest-item {
+    background: var(--panel-2); padding: 8px; border-radius: 6px;
+    text-align: center; font-size: 11px; border: 1px solid transparent;
+    transition: all 0.2s;
+  }
+  .gest-item.match { border-color: var(--accent); background: rgba(88,166,255,0.1); }
+  .gest-item .icon { font-size: 22px; line-height: 1.2; font-weight: 700; color: var(--text); }
+  .gest-item .name { font-family: monospace; color: var(--accent); margin-top: 2px; }
+  .gest-item .desc { color: var(--muted); font-size: 10px; }
+
+  .ep-list { display: flex; flex-direction: column; gap: 4px; }
+  .ep-row {
+    display: grid; grid-template-columns: 220px 1fr; gap: 12px;
+    padding: 6px 8px; background: var(--panel-2); border-radius: 4px;
+    font-size: 12px; align-items: center;
+  }
+  .ep-row .ep { justify-self: start; }
+  .ep-row .desc { color: var(--muted); }
+  @media (max-width: 600px) {
+    .ep-row { grid-template-columns: 1fr; gap: 4px; }
+  }
+
+  .req-log {
+    font-family: "JetBrains Mono", Consolas, monospace;
+    font-size: 11px; max-height: 140px; overflow-y: auto;
+    background: #010409; border-radius: 6px; padding: 8px;
+  }
+  .req-log .row { padding: 2px 0; border-bottom: 1px solid #1c2128; }
+  .req-log .row:last-child { border: none; }
+  .req-log .method { display: inline-block; width: 36px; font-weight: 700; }
+  .req-log .method.GET { color: #79c0ff; }
+  .req-log .method.POST { color: var(--green); }
+  .req-log .method.WS { color: var(--purple); }
+  .req-log .ts { color: var(--muted); }
+
+  details summary { cursor: pointer; color: var(--accent); font-size: 13px; user-select: none; }
+  details[open] summary { margin-bottom: 8px; }
+</style>
+</head>
+<body>
+
+<header>
+  <div>
+    <h1>🧠 neural-follow</h1>
+    <span class="sub">REST + WebSocket API над MediaPipe · защита проекта</span>
+  </div>
+  <div style="display:flex; gap:12px; align-items:center;">
+    <span class="status">
+      <span id="status-dot" class="dot"></span>
+      <span id="status-text">подключение...</span>
+    </span>
+    <a href="/docs" target="_blank">📖 Swagger /docs</a>
+  </div>
+</header>
+
+<main>
+  <!-- ЛЕВАЯ КОЛОНКА -->
+  <div>
+    <div class="stream-card">
+      <div class="panel-head">
+        <h3>📹 Видеопоток с разметкой</h3>
+        <span class="ep get">GET /stream · MJPEG</span>
+      </div>
+      <div class="stream-toolbar">
+        <button id="mode-hands" onclick="setMode('hands')">✋ Жесты</button>
+        <button id="mode-face"  onclick="setMode('face')">😊 Лицо</button>
+        <button id="mode-pose"  onclick="setMode('pose')">🚶 Поза</button>
+        <span class="ep post" style="margin-left:4px">POST /control/mode/&lt;m&gt;</span>
+        <span style="flex:1"></span>
+        <button onclick="ctrl('start')">▶ Старт</button>
+        <button class="danger" onclick="ctrl('stop')">⏹ Стоп</button>
+        <span class="ep post">POST /control/&lt;c&gt;</span>
+      </div>
+      <img id="stream" src="/stream" alt="live stream"/>
+    </div>
+
+    <div class="panel">
+      <div class="panel-head">
+        <h3>📋 Все endpoints этого API</h3>
+        <span class="ep get">авто-доку см. /docs</span>
+      </div>
+      <div class="ep-list">
+        <div class="ep-row"><span class="ep get">GET /</span>            <span class="desc">эта HTML-демка</span></div>
+        <div class="ep-row"><span class="ep get">GET /health</span>      <span class="desc">статус, индекс камеры, последняя ошибка</span></div>
+        <div class="ep-row"><span class="ep get">GET /state</span>       <span class="desc">JSON: режим + landmarks + распознанные жесты</span></div>
+        <div class="ep-row"><span class="ep get">GET /frame</span>       <span class="desc">один последний JPEG-кадр</span></div>
+        <div class="ep-row"><span class="ep get">GET /stream</span>      <span class="desc">непрерывный MJPEG-поток</span></div>
+        <div class="ep-row"><span class="ep ws">WS /ws</span>            <span class="desc">push JSON-результатов в реальном времени</span></div>
+        <div class="ep-row"><span class="ep post">POST /control/start</span>     <span class="desc">включить камеру</span></div>
+        <div class="ep-row"><span class="ep post">POST /control/stop</span>      <span class="desc">выключить камеру</span></div>
+        <div class="ep-row"><span class="ep post">POST /control/mode/&lt;m&gt;</span><span class="desc">переключить hands / face / pose</span></div>
+        <div class="ep-row"><span class="ep post">POST /analyze</span>           <span class="desc">принять картинку, вернуть JSON или JPEG с разметкой</span></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ПРАВАЯ КОЛОНКА -->
+  <aside>
+    <div class="panel">
+      <div class="panel-head">
+        <h3>🎯 Текущий результат</h3>
+        <span class="ep ws">WS /ws</span>
+      </div>
+      <div class="gesture-display">
+        <div id="gesture-big" class="gesture-big">—</div>
+        <div class="gesture-label">читается из WebSocket</div>
+      </div>
+    </div>
+
+    <div class="panel">
+      <div class="panel-head">
+        <h3>📊 Статистика</h3>
+        <span class="ep get">GET /health</span>
+      </div>
+      <div class="stats">
+        <div class="stat"><div id="stat-mode" class="stat-value">—</div><div class="stat-label">Режим</div></div>
+        <div class="stat"><div id="stat-count" class="stat-value">0</div><div class="stat-label">Объектов</div></div>
+        <div class="stat"><div id="stat-fps" class="stat-value">0</div><div class="stat-label">WS-сообщ./сек</div></div>
+        <div class="stat"><div id="stat-uptime" class="stat-value">0s</div><div class="stat-label">Время сессии</div></div>
+      </div>
+    </div>
+
+    <div class="panel">
+      <div class="panel-head">
+        <h3>✋ Распознаваемые жесты (mode=hands)</h3>
+        <span class="ep get">по landmarks</span>
+      </div>
+      <div class="gestures-grid">
+        <div class="gest-item" data-g="fist"><div class="icon">✊</div><div class="name">fist</div><div class="desc">0 пальцев</div></div>
+        <div class="gest-item" data-g="one"><div class="icon">1</div><div class="name">one</div><div class="desc">1 палец</div></div>
+        <div class="gest-item" data-g="two"><div class="icon">2</div><div class="name">two</div><div class="desc">2 пальца</div></div>
+        <div class="gest-item" data-g="three"><div class="icon">3</div><div class="name">three</div><div class="desc">3 пальца</div></div>
+        <div class="gest-item" data-g="four"><div class="icon">4</div><div class="name">four</div><div class="desc">4 пальца</div></div>
+        <div class="gest-item" data-g="palm"><div class="icon">🖐️</div><div class="name">palm</div><div class="desc">5 — ладонь</div></div>
+      </div>
+      <div style="color:var(--muted); font-size:11px; margin-top:8px">
+        Классификатор по landmarks считает <b>число поднятых пальцев</b> (0–5).
+        Режим <b>face</b> возвращает 478 точек сетки лица. Режим <b>pose</b> — 33 точки скелета.
+      </div>
+    </div>
+
+    <div class="panel">
+      <div class="panel-head">
+        <h3>📤 Анализ изображения</h3>
+        <span class="ep post">POST /analyze</span>
+      </div>
+      <label class="upload-area" id="upload-area">
+        <input type="file" id="upload-input" accept="image/*"/>
+        <div>📁 Выбрать или перетащить файл</div>
+        <div class="hint">multipart/form-data · поле <code>file</code> · режим = текущий · <code>?draw=true</code> → JPEG с разметкой</div>
+      </label>
+      <img id="upload-result"/>
+      <div style="color:var(--muted); font-size:11px; margin-top:8px">
+        Этот endpoint <b>не зависит от вебки</b> — клиент сам шлёт картинку, нейросеть гоняется по ней и возвращает либо JSON с координатами/жестами, либо ту же картинку с поверх нарисованной разметкой.
+      </div>
+    </div>
+
+    <div class="panel">
+      <div class="panel-head">
+        <h3>📡 Лог HTTP-запросов с этой страницы</h3>
+        <span class="ep ws">live</span>
+      </div>
+      <div id="req-log" class="req-log"></div>
+    </div>
+
+    <div class="panel">
+      <div class="panel-head">
+        <h3>🔬 Сырой ответ WebSocket</h3>
+        <span class="ep ws">WS /ws</span>
+      </div>
+      <details>
+        <summary>Развернуть JSON</summary>
+        <pre id="raw"></pre>
+      </details>
+    </div>
+  </aside>
+</main>
+
+<script>
+  const $ = id => document.getElementById(id);
+  let currentMode = 'hands';
+  let frameCount = 0, fpsTimer = Date.now(), startedAt = Date.now();
+
+  // Лог запросов
+  const log = (method, url, status='') => {
+    const div = document.createElement('div');
+    div.className = 'row';
+    const t = new Date().toLocaleTimeString();
+    div.innerHTML = `<span class="ts">${t}</span> <span class="method ${method}">${method}</span> ${url} <span class="ts">${status}</span>`;
+    const box = $('req-log');
+    box.prepend(div);
+    while (box.children.length > 30) box.removeChild(box.lastChild);
+  };
+
+  const apiPost = async (url) => {
+    const r = await fetch(url, { method: 'POST' });
+    log('POST', url, r.status);
+    return r;
+  };
+
+  const setMode = async (m) => {
+    await apiPost('/control/mode/' + m);
+    currentMode = m;
+    updateModeButtons();
+  };
+  const ctrl = async (c) => {
+    await apiPost('/control/' + c);
+    if (c === 'start') $('stream').src = '/stream?_=' + Date.now();
+  };
+  const updateModeButtons = () => {
+    ['hands','face','pose'].forEach(m => {
+      $('mode-'+m).classList.toggle('active', m === currentMode);
+    });
+  };
+
+  // WebSocket с авто-переподключением
+  const proto = location.protocol === 'https:' ? 'wss://' : 'ws://';
+  const wsUrl = proto + location.host + '/ws';
+  let ws;
+  let reconnectDelay = 500;
+  const connectWs = () => {
+    ws = new WebSocket(wsUrl);
+    ws.onopen = () => {
+      $('status-dot').classList.remove('off');
+      $('status-dot').classList.add('on');
+      $('status-text').textContent = 'WebSocket подключён';
+      log('WS', wsUrl, 'OPEN');
+      reconnectDelay = 500;
+    };
+    ws.onclose = () => {
+      $('status-dot').classList.remove('on');
+      $('status-dot').classList.add('off');
+      $('status-text').textContent = `переподключение через ${reconnectDelay}ms...`;
+      log('WS', wsUrl, 'CLOSE → reconnect');
+      setTimeout(connectWs, reconnectDelay);
+      reconnectDelay = Math.min(reconnectDelay * 2, 5000);
+    };
+    ws.onerror = () => { try { ws.close(); } catch (_) {} };
+    ws.onmessage = handleWsMessage;
+  };
+  const handleWsMessage = (e) => {
+    const data = JSON.parse(e.data);
+    $('raw').textContent = JSON.stringify(data, null, 2);
+    frameCount++;
+
+    currentMode = data.mode || currentMode;
+    updateModeButtons();
+    $('stat-mode').textContent = data.mode || '—';
+
+    let count = 0, gesture = '—', activeGestures = [];
+    if (data.mode === 'hands') {
+      count = (data.hands || []).length;
+      activeGestures = data.gestures || [];
+      gesture = activeGestures.length ? activeGestures.join(' + ') : 'нет руки в кадре';
+    } else if (data.mode === 'face') {
+      count = data.face ? 1 : 0;
+      gesture = data.face ? '👁 478 точек лица' : 'нет лица';
+    } else if (data.mode === 'pose') {
+      count = data.pose ? 1 : 0;
+      gesture = data.pose ? '🚶 33 точки тела' : 'нет позы';
+    }
+    $('stat-count').textContent = count;
+    $('gesture-big').textContent = gesture;
+
+    document.querySelectorAll('.gest-item').forEach(el => {
+      el.classList.toggle('match', activeGestures.includes(el.dataset.g));
+    });
+  };
+  connectWs();
+
+  // FPS + uptime
+  setInterval(() => {
+    const now = Date.now();
+    const fps = Math.round(frameCount * 1000 / (now - fpsTimer));
+    $('stat-fps').textContent = fps;
+    frameCount = 0; fpsTimer = now;
+    const sec = Math.floor((now - startedAt) / 1000);
+    $('stat-uptime').textContent = sec < 60 ? sec + 's' : Math.floor(sec/60) + 'm ' + (sec%60) + 's';
+  }, 1000);
+
+  // Стартовая загрузка
+  fetch('/health').then(r => { log('GET', '/health', r.status); return r.json(); }).then(h => {
+    if (h.last_error) {
+      $('status-dot').classList.add('off');
+      $('status-text').textContent = 'ошибка камеры';
+      alert('Ошибка камеры: ' + h.last_error);
+    }
+    currentMode = h.mode || 'hands';
+    updateModeButtons();
+  });
+  log('GET', '/stream', '(MJPEG)');
+
+  // Upload → /analyze
+  const uploadArea = $('upload-area');
+  const uploadInput = $('upload-input');
+  const uploadResult = $('upload-result');
+  const handleFile = async (file) => {
+    if (!file) return;
+    const fd = new FormData();
+    fd.append('file', file);
+    const url = `/analyze?mode=${currentMode}&draw=true`;
+    const res = await fetch(url, { method: 'POST', body: fd });
+    log('POST', url, res.status);
+    if (!res.ok) { alert('Ошибка анализа: ' + res.status); return; }
+    const blob = await res.blob();
+    uploadResult.src = URL.createObjectURL(blob);
+    uploadResult.style.display = 'block';
+  };
+  uploadInput.addEventListener('change', e => handleFile(e.target.files[0]));
+  ['dragenter','dragover'].forEach(ev => uploadArea.addEventListener(ev, e => {
+    e.preventDefault(); uploadArea.classList.add('drag');
+  }));
+  ['dragleave','drop'].forEach(ev => uploadArea.addEventListener(ev, e => {
+    e.preventDefault(); uploadArea.classList.remove('drag');
+  }));
+  uploadArea.addEventListener('drop', e => handleFile(e.dataTransfer.files[0]));
+</script>
+</body>
+</html>
