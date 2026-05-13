@@ -141,3 +141,8 @@ async def ws_results(websocket: WebSocket):
 @app.get("/")
 def index():
     return FileResponse(STATIC_DIR / "index.html")
+
+
+@app.get("/draw")
+def draw_page():
+    return FileResponse(STATIC_DIR / "draw.html")

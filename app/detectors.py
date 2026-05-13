@@ -9,21 +9,76 @@ mp_draw = mp.solutions.drawing_utils
 mp_styles = mp.solutions.drawing_styles
 
 
-def classify_gesture(hand_landmarks) -> str:
+def _dist3(a, b) -> float:
+    dx, dy, dz = a.x - b.x, a.y - b.y, a.z - b.z
+    return (dx * dx + dy * dy + dz * dz) ** 0.5
+
+
+def _cos_at(lm, a: int, b: int, c: int) -> float:
+    """Cos угла в точке b между лучами (b→a) и (b→c) в 3D."""
+    v1x, v1y, v1z = lm[a].x - lm[b].x, lm[a].y - lm[b].y, lm[a].z - lm[b].z
+    v2x, v2y, v2z = lm[c].x - lm[b].x, lm[c].y - lm[b].y, lm[c].z - lm[b].z
+    n1 = (v1x * v1x + v1y * v1y + v1z * v1z) ** 0.5
+    n2 = (v2x * v2x + v2y * v2y + v2z * v2z) ** 0.5
+    if n1 == 0 or n2 == 0:
+        return 1.0
+    return (v1x * v2x + v1y * v2y + v1z * v2z) / (n1 * n2)
+
+
+def _finger_extended(lm, mcp: int, pip: int, tip: int) -> bool:
+    """Палец выпрямлен, если угол в PIP-суставе близок к 180°.
+    cos ≈ −1 → прямой; cos ≈ 0 → согнут под прямым углом; cos > 0 → сильно согнут.
+    Порог cos < −0.3 = угол > ~108° = палец вытянут или почти вытянут.
+    """
+    return _cos_at(lm, mcp, pip, tip) < -0.3
+
+
+def _thumb_extended(lm) -> bool:
+    """Большой палец прижат к ладони, если его кончик (4) находится близко к
+    центру ладони (MCP среднего, lm[9]). Отведён — если далеко.
+    Нормируем на ширину ладони (5 → 17).
+
+    Это работает, потому что прижатый большой пересекает ладонь и его кончик
+    оказывается ровно у центра. А когда он отведён в сторону (как в «5»,
+    «лайке» и т.п.) — кончик уходит за пределы ладони.
+    """
+    d_to_center = _dist3(lm[4], lm[9])
+    palm_w = _dist3(lm[5], lm[17])
+    if palm_w == 0:
+        return False
+    return d_to_center / palm_w > 0.9
+
+
+def fingers_state(hand_landmarks) -> dict:
+    """Возвращает состояние каждого пальца — для отладки / UI."""
     lm = hand_landmarks.landmark
-    tips = [8, 12, 16, 20]
-    pips = [6, 10, 14, 18]
-    fingers_up = sum(1 for t, p in zip(tips, pips) if lm[t].y < lm[p].y)
-    is_right = lm[17].x < lm[5].x
-    thumb_up = lm[4].x < lm[3].x if is_right else lm[4].x > lm[3].x
-    total = fingers_up + (1 if thumb_up else 0)
+    return {
+        "thumb":  _thumb_extended(lm),
+        "index":  _finger_extended(lm, 5,  6,  8),
+        "middle": _finger_extended(lm, 9,  10, 12),
+        "ring":   _finger_extended(lm, 13, 14, 16),
+        "pinky":  _finger_extended(lm, 17, 18, 20),
+    }
+
+
+def classify_gesture(hand_landmarks) -> str:
+    s = fingers_state(hand_landmarks)
+    total = sum(s.values())
     return {0: "fist", 1: "one", 2: "two", 3: "three", 4: "four", 5: "palm"}.get(total, "unknown")
 
 
-def hands_to_dict(landmarks_list) -> list[dict]:
+def hands_to_dict(landmarks_list, world_list=None) -> list[dict]:
+    """landmarks_list — нормированные image coords (для рисования / координат курсора).
+    world_list — 3D в метрах относительно центра ладони (для классификации жестов).
+    Если world_list нет — используем image coords (fallback).
+    """
+    world_list = world_list or landmarks_list
     return [
-        {"landmarks": [{"x": lm.x, "y": lm.y, "z": lm.z} for lm in h.landmark]}
-        for h in landmarks_list
+        {
+            "landmarks": [{"x": lm.x, "y": lm.y, "z": lm.z} for lm in h.landmark],
+            "fingers": fingers_state(w),
+        }
+        for h, w in zip(landmarks_list, world_list)
     ]
 
 
@@ -45,8 +100,9 @@ class Detectors:
         if mode == "hands":
             res = self.hands.process(rgb)
             if res.multi_hand_landmarks:
-                result["hands"] = hands_to_dict(res.multi_hand_landmarks)
-                result["gestures"] = [classify_gesture(h) for h in res.multi_hand_landmarks]
+                world = res.multi_hand_world_landmarks or res.multi_hand_landmarks
+                result["hands"] = hands_to_dict(res.multi_hand_landmarks, world)
+                result["gestures"] = [classify_gesture(h) for h in world]
                 if draw:
                     for h in res.multi_hand_landmarks:
                         mp_draw.draw_landmarks(
