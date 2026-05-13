@@ -1,6 +1,7 @@
 import asyncio
 import json
 import time
+import urllib.request
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -14,16 +15,31 @@ STATIC_DIR = Path(__file__).parent / "static"
 
 from app.capture import loop
 from app.config import settings
-from app.detectors import VALID_MODES, Detectors
+from app.detectors import GESTURE_MODEL_PATH, VALID_MODES, Detectors
 from app.state import state
 
+GESTURE_MODEL_URL = (
+    "https://storage.googleapis.com/mediapipe-models/gesture_recognizer/"
+    "gesture_recognizer/float16/1/gesture_recognizer.task"
+)
+
 _analyze_detectors: Detectors | None = None
+
+
+def _ensure_gesture_model() -> None:
+    if GESTURE_MODEL_PATH.exists():
+        return
+    GESTURE_MODEL_PATH.parent.mkdir(parents=True, exist_ok=True)
+    print(f"[neural-follow] downloading gesture model -> {GESTURE_MODEL_PATH}")
+    urllib.request.urlretrieve(GESTURE_MODEL_URL, GESTURE_MODEL_PATH)
+    print("[neural-follow] gesture model downloaded")
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     global _analyze_detectors
-    _analyze_detectors = Detectors()
+    _ensure_gesture_model()
+    _analyze_detectors = Detectors(video_mode=False)
     loop.start()
     try:
         yield

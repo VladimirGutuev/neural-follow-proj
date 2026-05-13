@@ -1,12 +1,28 @@
+import time
+from pathlib import Path
+
 import cv2
 import mediapipe as mp
 import numpy as np
+from mediapipe.framework.formats import landmark_pb2
+from mediapipe.tasks import python as mp_python
+from mediapipe.tasks.python import vision
 
-mp_hands = mp.solutions.hands
+mp_hands_sol = mp.solutions.hands
 mp_face = mp.solutions.face_mesh
 mp_pose = mp.solutions.pose
 mp_draw = mp.solutions.drawing_utils
 mp_styles = mp.solutions.drawing_styles
+
+GESTURE_MODEL_PATH = Path(__file__).parent / "models" / "gesture_recognizer.task"
+
+# Canned-категории модели → наши имена.
+_CANNED_MAP = {
+    "Closed_Fist": "fist",
+    "Pointing_Up": "one",
+    "Victory":     "two",
+    "Open_Palm":   "palm",
+}
 
 
 def _dist3(a, b) -> float:
@@ -15,7 +31,6 @@ def _dist3(a, b) -> float:
 
 
 def _cos_at(lm, a: int, b: int, c: int) -> float:
-    """Cos угла в точке b между лучами (b→a) и (b→c) в 3D."""
     v1x, v1y, v1z = lm[a].x - lm[b].x, lm[a].y - lm[b].y, lm[a].z - lm[b].z
     v2x, v2y, v2z = lm[c].x - lm[b].x, lm[c].y - lm[b].y, lm[c].z - lm[b].z
     n1 = (v1x * v1x + v1y * v1y + v1z * v1z) ** 0.5
@@ -26,22 +41,10 @@ def _cos_at(lm, a: int, b: int, c: int) -> float:
 
 
 def _finger_extended(lm, mcp: int, pip: int, tip: int) -> bool:
-    """Палец выпрямлен, если угол в PIP-суставе близок к 180°.
-    cos ≈ −1 → прямой; cos ≈ 0 → согнут под прямым углом; cos > 0 → сильно согнут.
-    Порог cos < −0.3 = угол > ~108° = палец вытянут или почти вытянут.
-    """
     return _cos_at(lm, mcp, pip, tip) < -0.3
 
 
 def _thumb_extended(lm) -> bool:
-    """Большой палец прижат к ладони, если его кончик (4) находится близко к
-    центру ладони (MCP среднего, lm[9]). Отведён — если далеко.
-    Нормируем на ширину ладони (5 → 17).
-
-    Это работает, потому что прижатый большой пересекает ладонь и его кончик
-    оказывается ровно у центра. А когда он отведён в сторону (как в «5»,
-    «лайке» и т.п.) — кончик уходит за пределы ладони.
-    """
     d_to_center = _dist3(lm[4], lm[9])
     palm_w = _dist3(lm[5], lm[17])
     if palm_w == 0:
@@ -49,70 +52,108 @@ def _thumb_extended(lm) -> bool:
     return d_to_center / palm_w > 0.9
 
 
-def fingers_state(hand_landmarks) -> dict:
-    """Возвращает состояние каждого пальца — для отладки / UI."""
-    lm = hand_landmarks.landmark
+def fingers_state(landmarks) -> dict:
     return {
-        "thumb":  _thumb_extended(lm),
-        "index":  _finger_extended(lm, 5,  6,  8),
-        "middle": _finger_extended(lm, 9,  10, 12),
-        "ring":   _finger_extended(lm, 13, 14, 16),
-        "pinky":  _finger_extended(lm, 17, 18, 20),
+        "thumb":  _thumb_extended(landmarks),
+        "index":  _finger_extended(landmarks, 5,  6,  8),
+        "middle": _finger_extended(landmarks, 9,  10, 12),
+        "ring":   _finger_extended(landmarks, 13, 14, 16),
+        "pinky":  _finger_extended(landmarks, 17, 18, 20),
     }
 
 
-def classify_gesture(hand_landmarks) -> str:
-    s = fingers_state(hand_landmarks)
-    total = sum(s.values())
-    return {0: "fist", 1: "one", 2: "two", 3: "three", 4: "four", 5: "palm"}.get(total, "unknown")
-
-
-def hands_to_dict(landmarks_list, world_list=None) -> list[dict]:
-    """landmarks_list — нормированные image coords (для рисования / координат курсора).
-    world_list — 3D в метрах относительно центра ладони (для классификации жестов).
-    Если world_list нет — используем image coords (fallback).
+def _fallback_by_count(world_landmarks) -> str:
+    """Fallback, когда canned-модель вернула None / неизвестный жест.
+    Не падаем в "unknown" — это рвёт штрих при рисовании.
     """
-    world_list = world_list or landmarks_list
-    return [
-        {
-            "landmarks": [{"x": lm.x, "y": lm.y, "z": lm.z} for lm in h.landmark],
-            "fingers": fingers_state(w),
-        }
-        for h, w in zip(landmarks_list, world_list)
-    ]
+    s = fingers_state(world_landmarks)
+    return {0: "fist", 1: "one", 2: "two", 3: "three", 4: "four", 5: "palm"}.get(sum(s.values()), "unknown")
+
+
+def _landmarks_to_proto(landmarks) -> landmark_pb2.NormalizedLandmarkList:
+    """Обернуть Tasks-landmarks для совместимости с drawing_utils."""
+    proto = landmark_pb2.NormalizedLandmarkList()
+    proto.landmark.extend([
+        landmark_pb2.NormalizedLandmark(x=lm.x, y=lm.y, z=lm.z)
+        for lm in landmarks
+    ])
+    return proto
 
 
 class Detectors:
-    def __init__(self) -> None:
-        self.hands = mp_hands.Hands(max_num_hands=2, min_detection_confidence=0.6, min_tracking_confidence=0.5)
+    def __init__(self, *, video_mode: bool = True) -> None:
+        if not GESTURE_MODEL_PATH.exists():
+            raise FileNotFoundError(
+                f"Gesture model not found at {GESTURE_MODEL_PATH}. "
+                f"Download it from https://storage.googleapis.com/mediapipe-models/"
+                f"gesture_recognizer/gesture_recognizer/float16/1/gesture_recognizer.task"
+            )
+        self.video_mode = video_mode
+        # Передаём модель буфером, а не путём: MediaPipe Tasks на Windows
+        # некорректно резолвит абсолютные пути с диском (склеивает с site-packages).
+        opts = vision.GestureRecognizerOptions(
+            base_options=mp_python.BaseOptions(model_asset_buffer=GESTURE_MODEL_PATH.read_bytes()),
+            running_mode=vision.RunningMode.VIDEO if video_mode else vision.RunningMode.IMAGE,
+            num_hands=2,
+            min_hand_detection_confidence=0.5,
+            min_hand_presence_confidence=0.5,
+            min_tracking_confidence=0.5,
+        )
+        self.gesture = vision.GestureRecognizer.create_from_options(opts)
         self.face = mp_face.FaceMesh(max_num_faces=1, refine_landmarks=True, min_detection_confidence=0.6)
         self.pose = mp_pose.Pose(min_detection_confidence=0.6, min_tracking_confidence=0.5)
 
     def close(self) -> None:
-        self.hands.close()
+        self.gesture.close()
         self.face.close()
         self.pose.close()
+
+    def _process_hands(self, frame_bgr: np.ndarray, rgb: np.ndarray, draw: bool) -> dict:
+        mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb)
+        if self.video_mode:
+            ts_ms = int(time.monotonic() * 1000)
+            res = self.gesture.recognize_for_video(mp_image, ts_ms)
+        else:
+            res = self.gesture.recognize(mp_image)
+
+        hands_payload: list[dict] = []
+        gestures_out: list[str] = []
+        n = len(res.hand_landmarks)
+
+        for i in range(n):
+            image_lms = res.hand_landmarks[i]
+            world_lms = res.hand_world_landmarks[i] if i < len(res.hand_world_landmarks) else image_lms
+
+            canned = res.gestures[i][0].category_name if i < len(res.gestures) and res.gestures[i] else ""
+            mapped = _CANNED_MAP.get(canned)
+            if mapped is None:
+                # Google вернула None / Thumb_Up / ILoveYou / etc — добираем по landmarks,
+                # чтобы рисование не рвалось при невнятной позе.
+                mapped = _fallback_by_count(world_lms)
+            gestures_out.append(mapped)
+
+            hands_payload.append({
+                "landmarks": [{"x": lm.x, "y": lm.y, "z": lm.z} for lm in image_lms],
+                "fingers": fingers_state(world_lms),
+                "canned": canned,
+            })
+
+            if draw:
+                mp_draw.draw_landmarks(
+                    frame_bgr, _landmarks_to_proto(image_lms),
+                    mp_hands_sol.HAND_CONNECTIONS,
+                    mp_styles.get_default_hand_landmarks_style(),
+                    mp_styles.get_default_hand_connections_style(),
+                )
+
+        return {"hands": hands_payload, "gestures": gestures_out}
 
     def process(self, frame_bgr: np.ndarray, mode: str, draw: bool = True) -> tuple[np.ndarray, dict]:
         rgb = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2RGB)
         result: dict = {"mode": mode}
 
         if mode == "hands":
-            res = self.hands.process(rgb)
-            if res.multi_hand_landmarks:
-                world = res.multi_hand_world_landmarks or res.multi_hand_landmarks
-                result["hands"] = hands_to_dict(res.multi_hand_landmarks, world)
-                result["gestures"] = [classify_gesture(h) for h in world]
-                if draw:
-                    for h in res.multi_hand_landmarks:
-                        mp_draw.draw_landmarks(
-                            frame_bgr, h, mp_hands.HAND_CONNECTIONS,
-                            mp_styles.get_default_hand_landmarks_style(),
-                            mp_styles.get_default_hand_connections_style(),
-                        )
-            else:
-                result["hands"] = []
-                result["gestures"] = []
+            result.update(self._process_hands(frame_bgr, rgb, draw))
 
         elif mode == "face":
             res = self.face.process(rgb)

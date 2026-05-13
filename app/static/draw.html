@@ -442,7 +442,7 @@
       onGestureChange(prev, confirmed);
     }
 
-    $('current-gesture').textContent = stableGesture + (rawG !== stableGesture ? ` (raw: ${rawG})` : '');
+    $('current-gesture').textContent = stableGesture;
     document.querySelectorAll('.gest-row').forEach(el => {
       el.classList.toggle('active', el.dataset.g === stableGesture);
     });
