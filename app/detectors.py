@@ -1,9 +1,29 @@
+import os
 import time
 from pathlib import Path
 
 import cv2
 import mediapipe as mp
 import numpy as np
+
+
+def overlay_transparent(background, overlay, x, y):
+    bg_h, bg_w, _ = background.shape
+    ol_h, ol_w, ol_channels = overlay.shape
+    if ol_channels == 4:
+        y1, y2 = max(0, y), min(bg_h, y + ol_h)
+        x1, x2 = max(0, x), min(bg_w, x + ol_w)
+        y1o, y2o = max(0, -y), min(ol_h, bg_h - y)
+        x1o, x2o = max(0, -x), min(ol_w, bg_w - x)
+        if y1 >= y2 or x1 >= x2 or y1o >= y2o or x1o >= x2o:
+            return background
+        alpha = overlay[y1o:y2o, x1o:x2o, 3] / 255.0
+        alpha_inv = 1.0 - alpha
+        for c in range(3):
+            background[y1:y2, x1:x2, c] = (alpha * overlay[y1o:y2o, x1o:x2o, c] +
+                                            alpha_inv * background[y1:y2, x1:x2, c])
+    return background
+
 from mediapipe.framework.formats import landmark_pb2
 from mediapipe.tasks import python as mp_python
 from mediapipe.tasks.python import vision
@@ -102,6 +122,8 @@ class Detectors:
         self.gesture = vision.GestureRecognizer.create_from_options(opts)
         self.face = mp_face.FaceMesh(max_num_faces=1, refine_landmarks=True, min_detection_confidence=0.6)
         self.pose = mp_pose.Pose(min_detection_confidence=0.6, min_tracking_confidence=0.5)
+        mask_path = os.path.join(os.path.dirname(__file__), "static", "spiderman_mask.png")
+        self.spider_mask = cv2.imread(mask_path, cv2.IMREAD_UNCHANGED)
 
     def close(self) -> None:
         self.gesture.close()
@@ -161,10 +183,61 @@ class Detectors:
                 f = res.multi_face_landmarks[0]
                 result["face"] = {"landmarks_count": len(f.landmark)}
                 if draw:
-                    mp_draw.draw_landmarks(
-                        frame_bgr, f, mp_face.FACEMESH_TESSELATION,
-                        None, mp_styles.get_default_face_mesh_tesselation_style(),
-                    )
+                    img_h, img_w, _ = frame_bgr.shape
+                    lm = f.landmark
+
+                    pt_forehead = np.array([lm[10].x  * img_w, lm[10].y  * img_h])
+                    pt_chin     = np.array([lm[152].x * img_w, lm[152].y * img_h])
+                    pt_left     = np.array([lm[234].x * img_w, lm[234].y * img_h])
+                    pt_right    = np.array([lm[454].x * img_w, lm[454].y * img_h])
+
+                    cx = (pt_left[0] + pt_right[0]) / 2
+                    cy = (pt_forehead[1] + pt_chin[1]) / 2
+                    face_w = np.linalg.norm(pt_right - pt_left) * 1.4
+                    face_h = np.linalg.norm(pt_chin - pt_forehead) * 1.3
+
+                    if face_w > 10 and face_h > 10 and getattr(self, "spider_mask", None) is not None:
+                        dx = pt_right[0] - pt_left[0]
+                        dy = pt_right[1] - pt_left[1]
+                        angle = np.arctan2(dy, dx)
+                        cos_a = np.cos(angle)
+                        sin_a = np.sin(angle)
+                        hw = face_w / 2
+                        hh = face_h / 2
+
+                        dst_pts = np.float32([
+                            [cx - hw*cos_a + hh*sin_a, cy - hw*sin_a - hh*cos_a],
+                            [cx + hw*cos_a + hh*sin_a, cy + hw*sin_a - hh*cos_a],
+                            [cx + hw*cos_a - hh*sin_a, cy + hw*sin_a + hh*cos_a],
+                            [cx - hw*cos_a - hh*sin_a, cy - hw*sin_a + hh*cos_a],
+                        ])
+
+                        mh, mw = self.spider_mask.shape[:2]
+                        src_pts = np.float32([
+                            [0,    0   ],
+                            [mw-1, 0   ],
+                            [mw-1, mh-1],
+                            [0,    mh-1],
+                        ])
+
+                        M = cv2.getPerspectiveTransform(src_pts, dst_pts)
+                        warped = cv2.warpPerspective(self.spider_mask, M, (img_w, img_h),
+                                                     flags=cv2.INTER_LINEAR,
+                                                     borderMode=cv2.BORDER_CONSTANT,
+                                                     borderValue=(0, 0, 0, 0))
+
+                        if warped.shape[2] == 4:
+                            alpha = warped[:, :, 3:4] / 255.0
+                            for c in range(3):
+                                frame_bgr[:, :, c] = (
+                                    alpha[:, :, 0] * warped[:, :, c] +
+                                    (1 - alpha[:, :, 0]) * frame_bgr[:, :, c]
+                                ).astype(np.uint8)
+                    else:
+                        mp_draw.draw_landmarks(
+                            frame_bgr, f, mp_face.FACEMESH_TESSELATION,
+                            None, mp_styles.get_default_face_mesh_tesselation_style(),
+                        )
             else:
                 result["face"] = None
 
