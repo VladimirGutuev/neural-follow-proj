@@ -7,3 +7,4 @@ __pycache__/
 .claude/
 memory/
 *.log
+app/models/*.task

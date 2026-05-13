@@ -1,0 +1,481 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<title>neural-follow — виртуальная доска</title>
+<style>
+  :root {
+    --bg: #0d1117; --panel: #161b22; --panel-2: #1f2630;
+    --border: #30363d; --text: #e6edf3; --muted: #7d8590;
+    --accent: #58a6ff; --accent-2: #2f81f7;
+    --green: #3fb950; --red: #f85149;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; background: var(--bg); color: var(--text);
+    font-family: -apple-system, "Segoe UI", Roboto, sans-serif; }
+  header {
+    display: flex; justify-content: space-between; align-items: center;
+    padding: 14px 24px; border-bottom: 1px solid var(--border); background: var(--panel);
+    flex-wrap: wrap; gap: 12px;
+  }
+  header h1 { margin: 0; font-size: 18px; font-weight: 600; }
+  header .sub { color: var(--muted); font-size: 13px; margin-left: 12px; }
+  header a { color: var(--accent); text-decoration: none; font-size: 14px; }
+  header a:hover { text-decoration: underline; }
+
+  .status { display: inline-flex; align-items: center; gap: 8px;
+    padding: 4px 12px; border-radius: 999px; font-size: 13px;
+    background: var(--panel-2); border: 1px solid var(--border); }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
+  .dot.on { background: var(--green); box-shadow: 0 0 8px var(--green); }
+  .dot.off { background: var(--red); }
+
+  main {
+    display: grid; grid-template-columns: minmax(0, 1fr) 320px;
+    gap: 20px; padding: 20px; max-width: 1500px; margin: 0 auto;
+  }
+  @media (max-width: 900px) { main { grid-template-columns: 1fr; } }
+
+  .stage-card {
+    background: var(--panel); border: 1px solid var(--border);
+    border-radius: 12px; padding: 12px;
+  }
+  .stage {
+    position: relative; width: 100%; aspect-ratio: 4/3;
+    background: #000; border-radius: 8px; overflow: hidden;
+  }
+  .stage img, .stage canvas {
+    position: absolute; inset: 0; width: 100%; height: 100%; display: block;
+  }
+  .stage img { object-fit: contain; }
+  #board { pointer-events: none; z-index: 2; }
+  #cursor { pointer-events: none; z-index: 3; }
+
+  .panel {
+    background: var(--panel); border: 1px solid var(--border);
+    border-radius: 12px; padding: 14px; margin-bottom: 14px;
+  }
+  .panel h3 {
+    margin: 0 0 10px 0; font-size: 12px; text-transform: uppercase;
+    color: var(--muted); letter-spacing: 0.5px;
+  }
+  button {
+    background: var(--panel-2); color: var(--text); border: 1px solid var(--border);
+    padding: 7px 12px; border-radius: 6px; cursor: pointer; font-size: 13px;
+    transition: all 0.15s;
+  }
+  button:hover { background: #2d333b; border-color: var(--accent); }
+  button.danger { color: var(--red); }
+  button.danger:hover { background: var(--red); color: white; border-color: var(--red); }
+  .btn-row { display: flex; gap: 8px; flex-wrap: wrap; }
+
+  .palette { display: grid; grid-template-columns: repeat(6, 1fr); gap: 6px; }
+  .swatch {
+    aspect-ratio: 1; border-radius: 6px; cursor: pointer;
+    border: 2px solid transparent; transition: transform 0.1s;
+  }
+  .swatch:hover { transform: scale(1.08); }
+  .swatch.active { border-color: var(--text); box-shadow: 0 0 0 2px var(--accent); }
+
+  .gest-row {
+    display: grid; grid-template-columns: 40px 60px 1fr; gap: 8px;
+    align-items: center; padding: 6px 8px; border-radius: 6px;
+    background: var(--panel-2); font-size: 12px; margin-bottom: 4px;
+    border: 1px solid transparent;
+  }
+  .gest-row.active { border-color: var(--accent); background: rgba(88,166,255,0.1); }
+  .gest-row .icon { font-size: 20px; text-align: center; }
+  .gest-row .name { font-family: monospace; color: var(--accent); }
+  .gest-row .desc { color: var(--muted); }
+
+  .stats { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .stat { background: var(--panel-2); padding: 8px; border-radius: 6px; text-align: center; }
+  .stat-value { font-size: 18px; font-weight: 600; }
+  .stat-label { color: var(--muted); font-size: 11px; margin-top: 2px; }
+
+  .slider-row { display: flex; align-items: center; gap: 10px; }
+  .slider-row input[type=range] { flex: 1; }
+  .slider-row .val { font-family: monospace; min-width: 28px; text-align: right; }
+
+  .toggle-row { display: flex; gap: 8px; align-items: center; font-size: 13px; color: var(--muted); }
+  .toggle-row input { transform: scale(1.2); }
+</style>
+</head>
+<body>
+
+<header>
+  <div>
+    <h1>🎨 Виртуальная доска</h1>
+    <span class="sub">рисуем жестами руки · MediaPipe Hands</span>
+  </div>
+  <div style="display:flex; gap:12px; align-items:center;">
+    <span class="status">
+      <span id="status-dot" class="dot"></span>
+      <span id="status-text">подключение...</span>
+    </span>
+    <a href="/">← к dashboard</a>
+  </div>
+</header>
+
+<main>
+  <div>
+    <div class="stage-card">
+      <div class="stage" id="stage">
+        <img id="stream" src="/stream" alt="live stream"/>
+        <canvas id="board"></canvas>
+        <canvas id="cursor"></canvas>
+      </div>
+    </div>
+  </div>
+
+  <aside>
+    <div class="panel">
+      <h3>🎯 Текущий жест</h3>
+      <div id="current-gesture" style="text-align:center; font-size:24px; font-weight:600; color:var(--accent); padding:8px;">—</div>
+      <div id="fingers-debug" style="display:flex; gap:6px; justify-content:center; margin-top:8px;"></div>
+    </div>
+
+    <div class="panel">
+      <h3>✋ Управление жестами</h3>
+      <div class="gest-row" data-g="one"><div class="icon">☝️</div><div class="name">one</div><div class="desc">рисуем</div></div>
+      <div class="gest-row" data-g="palm"><div class="icon">🖐️</div><div class="name">palm</div><div class="desc">перо поднято</div></div>
+      <div class="gest-row" data-g="fist"><div class="icon">✊</div><div class="name">fist</div><div class="desc">ластик</div></div>
+      <div class="gest-row" data-g="two"><div class="icon">✌️</div><div class="name">two</div><div class="desc">сменить цвет</div></div>
+      <div class="gest-row" data-g="three"><div class="icon">3</div><div class="name">three</div><div class="desc">очистить холст</div></div>
+      <div class="gest-row" data-g="four"><div class="icon">4</div><div class="name">four</div><div class="desc">сменить толщину</div></div>
+    </div>
+
+    <div class="panel">
+      <h3>🎨 Цвет</h3>
+      <div class="palette" id="palette"></div>
+    </div>
+
+    <div class="panel">
+      <h3>✏️ Толщина пера</h3>
+      <div class="slider-row">
+        <input type="range" id="size-range" min="2" max="40" value="6"/>
+        <span class="val" id="size-val">6</span>
+      </div>
+    </div>
+
+    <div class="panel">
+      <h3>⚙️ Управление</h3>
+      <div class="btn-row">
+        <button onclick="clearBoard()">🧹 Очистить</button>
+        <button onclick="undo()">↶ Отмена</button>
+        <button onclick="savePng()">💾 PNG</button>
+      </div>
+      <div class="toggle-row" style="margin-top:10px">
+        <label><input type="checkbox" id="show-video" checked/> показывать видео</label>
+      </div>
+      <div class="toggle-row" style="margin-top:4px">
+        <label><input type="checkbox" id="show-cursor" checked/> показывать курсор</label>
+      </div>
+    </div>
+
+    <div class="panel">
+      <h3>📊 Статистика</h3>
+      <div class="stats">
+        <div class="stat"><div id="stat-fps" class="stat-value">0</div><div class="stat-label">WS-сообщ./сек</div></div>
+        <div class="stat"><div id="stat-strokes" class="stat-value">0</div><div class="stat-label">Штрихов</div></div>
+      </div>
+    </div>
+  </aside>
+</main>
+
+<script>
+  const $ = id => document.getElementById(id);
+
+  const COLORS = ['#ff3b3b', '#ff9f1c', '#ffeb3b', '#3fb950', '#58a6ff', '#bc8cff', '#ffffff', '#1f2630'];
+  let colorIdx = 0;
+  let penSize = 6;
+  let strokes = [];
+  let currentStroke = null;
+  let lastPoint = null;
+  let smoothPoint = null;
+  let frameCount = 0, fpsTimer = Date.now();
+  let activeGesture = '—';
+  let stableGesture = '—';
+  const gestureHistory = [];
+  const GESTURE_CONFIRM = 3;  // сколько одинаковых кадров подряд = жест "подтверждён"
+
+  const stage = $('stage');
+  const board = $('board');
+  const cursor = $('cursor');
+  const bctx = board.getContext('2d');
+  const cctx = cursor.getContext('2d');
+
+  function resizeCanvases() {
+    const r = stage.getBoundingClientRect();
+    const w = Math.round(r.width), h = Math.round(r.height);
+    for (const cnv of [board, cursor]) {
+      if (cnv.width !== w || cnv.height !== h) {
+        let saved = null;
+        if (cnv === board && cnv.width > 0 && cnv.height > 0) {
+          saved = document.createElement('canvas');
+          saved.width = cnv.width; saved.height = cnv.height;
+          saved.getContext('2d').drawImage(cnv, 0, 0);
+        }
+        cnv.width = w; cnv.height = h;
+        if (saved) bctx.drawImage(saved, 0, 0, w, h);
+      }
+    }
+  }
+  resizeCanvases();
+  window.addEventListener('resize', resizeCanvases);
+
+  function renderPalette() {
+    const pal = $('palette');
+    pal.innerHTML = '';
+    COLORS.forEach((c, i) => {
+      const div = document.createElement('div');
+      div.className = 'swatch' + (i === colorIdx ? ' active' : '');
+      div.style.background = c;
+      div.onclick = () => { colorIdx = i; renderPalette(); };
+      pal.appendChild(div);
+    });
+  }
+  renderPalette();
+
+  $('size-range').addEventListener('input', e => {
+    penSize = parseInt(e.target.value, 10);
+    $('size-val').textContent = penSize;
+  });
+  $('show-video').addEventListener('change', e => {
+    $('stream').style.display = e.target.checked ? 'block' : 'none';
+  });
+  $('show-cursor').addEventListener('change', e => {
+    cursor.style.display = e.target.checked ? 'block' : 'none';
+  });
+
+  function clearBoard() {
+    bctx.clearRect(0, 0, board.width, board.height);
+    strokes = [];
+    $('stat-strokes').textContent = 0;
+  }
+  function undo() {
+    if (!strokes.length) return;
+    strokes.pop();
+    bctx.clearRect(0, 0, board.width, board.height);
+    for (const s of strokes) redrawStroke(s);
+    $('stat-strokes').textContent = strokes.length;
+  }
+  function redrawStroke(s) {
+    if (s.points.length < 2) return;
+    bctx.save();
+    if (s.erase) {
+      bctx.globalCompositeOperation = 'destination-out';
+      bctx.strokeStyle = 'rgba(0,0,0,1)';
+    } else {
+      bctx.globalCompositeOperation = 'source-over';
+      bctx.strokeStyle = s.color;
+    }
+    bctx.lineWidth = s.size;
+    bctx.lineCap = 'round';
+    bctx.lineJoin = 'round';
+    bctx.beginPath();
+    bctx.moveTo(s.points[0].x, s.points[0].y);
+    for (let i = 1; i < s.points.length; i++) bctx.lineTo(s.points[i].x, s.points[i].y);
+    bctx.stroke();
+    bctx.restore();
+  }
+  async function savePng() {
+    const composite = document.createElement('canvas');
+    composite.width = board.width; composite.height = board.height;
+    const ctx = composite.getContext('2d');
+    if ($('show-video').checked) {
+      try {
+        const r = await fetch('/frame');
+        if (r.ok) {
+          const blob = await r.blob();
+          const img = new Image();
+          img.src = URL.createObjectURL(blob);
+          await img.decode();
+          ctx.drawImage(img, 0, 0, composite.width, composite.height);
+        }
+      } catch (_) {}
+    }
+    ctx.drawImage(board, 0, 0);
+    const url = composite.toDataURL('image/png');
+    const a = document.createElement('a');
+    a.href = url; a.download = 'board-' + Date.now() + '.png';
+    a.click();
+  }
+
+  function handlePoint(px, py, gesture) {
+    const sx = smoothPoint ? smoothPoint.x * 0.6 + px * 0.4 : px;
+    const sy = smoothPoint ? smoothPoint.y * 0.6 + py * 0.4 : py;
+    smoothPoint = { x: sx, y: sy };
+
+    cctx.clearRect(0, 0, cursor.width, cursor.height);
+    if ($('show-cursor').checked) {
+      cctx.save();
+      cctx.beginPath();
+      cctx.arc(sx, sy, penSize / 2 + 2, 0, Math.PI * 2);
+      cctx.strokeStyle = gesture === 'fist' ? '#ffffff' : COLORS[colorIdx];
+      cctx.lineWidth = 2;
+      cctx.stroke();
+      cctx.beginPath();
+      cctx.arc(sx, sy, 3, 0, Math.PI * 2);
+      cctx.fillStyle = gesture === 'one' ? '#ffffff' : 'rgba(255,255,255,0.4)';
+      cctx.fill();
+      cctx.restore();
+    }
+
+    const drawing = gesture === 'one';
+    const erasing = gesture === 'fist';
+
+    if (drawing || erasing) {
+      if (!currentStroke) {
+        currentStroke = { color: COLORS[colorIdx], size: penSize, erase: erasing, points: [{ x: sx, y: sy }] };
+      } else {
+        bctx.save();
+        if (currentStroke.erase) {
+          bctx.globalCompositeOperation = 'destination-out';
+          bctx.strokeStyle = 'rgba(0,0,0,1)';
+        } else {
+          bctx.globalCompositeOperation = 'source-over';
+          bctx.strokeStyle = currentStroke.color;
+        }
+        bctx.lineWidth = currentStroke.size;
+        bctx.lineCap = 'round';
+        bctx.lineJoin = 'round';
+        const p0 = currentStroke.points[currentStroke.points.length - 1];
+        bctx.beginPath();
+        bctx.moveTo(p0.x, p0.y);
+        bctx.lineTo(sx, sy);
+        bctx.stroke();
+        bctx.restore();
+        currentStroke.points.push({ x: sx, y: sy });
+      }
+    } else if (currentStroke) {
+      strokes.push(currentStroke);
+      currentStroke = null;
+      $('stat-strokes').textContent = strokes.length;
+    }
+  }
+
+  function smoothGesture(raw) {
+    gestureHistory.push(raw);
+    if (gestureHistory.length > GESTURE_CONFIRM) gestureHistory.shift();
+    if (gestureHistory.length === GESTURE_CONFIRM &&
+        gestureHistory.every(x => x === gestureHistory[0])) {
+      return gestureHistory[0];
+    }
+    return null;  // нестабильно — оставляем предыдущий стабильный жест
+  }
+
+  function onGestureChange(prev, next) {
+    // Edge-trigger: дискретное действие срабатывает ровно один раз — на смене.
+    if (next === 'two') {
+      colorIdx = (colorIdx + 1) % COLORS.length;
+      renderPalette();
+    } else if (next === 'three') {
+      clearBoard();
+    } else if (next === 'four') {
+      const sizes = [4, 8, 14, 22, 32];
+      const i = sizes.findIndex(s => s >= penSize);
+      penSize = sizes[(i + 1) % sizes.length] || sizes[0];
+      $('size-range').value = penSize;
+      $('size-val').textContent = penSize;
+    }
+  }
+
+  // WebSocket
+  const proto = location.protocol === 'https:' ? 'wss://' : 'ws://';
+  const wsUrl = proto + location.host + '/ws';
+  let ws, reconnectDelay = 500;
+
+  function connectWs() {
+    ws = new WebSocket(wsUrl);
+    ws.onopen = () => {
+      $('status-dot').classList.remove('off'); $('status-dot').classList.add('on');
+      $('status-text').textContent = 'WS подключён';
+      reconnectDelay = 500;
+      // включаем режим hands, если был другой
+      fetch('/control/mode/hands', { method: 'POST' }).catch(() => {});
+    };
+    ws.onclose = () => {
+      $('status-dot').classList.remove('on'); $('status-dot').classList.add('off');
+      $('status-text').textContent = 'переподключение...';
+      setTimeout(connectWs, reconnectDelay);
+      reconnectDelay = Math.min(reconnectDelay * 2, 5000);
+    };
+    ws.onerror = () => { try { ws.close(); } catch (_) {} };
+    ws.onmessage = handleWs;
+  }
+
+  function handleWs(e) {
+    frameCount++;
+    let data;
+    try { data = JSON.parse(e.data); } catch (_) { return; }
+    if (data.mode !== 'hands') return;
+
+    const hands = data.hands || [];
+    const gestures = data.gestures || [];
+
+    if (hands.length === 0) {
+      activeGesture = '—';
+      stableGesture = '—';
+      gestureHistory.length = 0;
+      $('current-gesture').textContent = '— нет руки —';
+      document.querySelectorAll('.gest-row').forEach(el => el.classList.remove('active'));
+      cctx.clearRect(0, 0, cursor.width, cursor.height);
+      if (currentStroke) {
+        strokes.push(currentStroke);
+        currentStroke = null;
+        $('stat-strokes').textContent = strokes.length;
+      }
+      smoothPoint = null;
+      return;
+    }
+
+    const hand = hands[0];
+    const rawG = gestures[0] || 'unknown';
+    activeGesture = rawG;
+
+    // Сглаживание: жест становится "стабильным" только после N одинаковых кадров.
+    const confirmed = smoothGesture(rawG);
+    if (confirmed !== null && confirmed !== stableGesture) {
+      const prev = stableGesture;
+      stableGesture = confirmed;
+      onGestureChange(prev, confirmed);
+    }
+
+    $('current-gesture').textContent = stableGesture;
+    document.querySelectorAll('.gest-row').forEach(el => {
+      el.classList.toggle('active', el.dataset.g === stableGesture);
+    });
+
+    const fingers = hand.fingers || {};
+    const labels = [['thumb','👍'],['index','☝️'],['middle','🖕'],['ring','💍'],['pinky','🤙']];
+    $('fingers-debug').innerHTML = labels.map(([k, icon]) => {
+      const on = fingers[k];
+      return `<div style="display:flex;flex-direction:column;align-items:center;font-size:11px;color:${on?'var(--green)':'var(--muted)'};opacity:${on?1:0.4}">
+        <div style="font-size:18px">${icon}</div><div>${k}</div></div>`;
+    }).join('');
+
+    // landmark 8 = index fingertip; для fist берём центр ладони (9).
+    // Рисование завязано на СТАБИЛЬНЫЙ жест, не на сырой.
+    const idx = (stableGesture === 'fist') ? 9 : 8;
+    const lm = hand.landmarks[idx];
+    if (!lm) return;
+    const px = lm.x * board.width;
+    const py = lm.y * board.height;
+    handlePoint(px, py, stableGesture);
+  }
+
+  connectWs();
+
+  // FPS
+  setInterval(() => {
+    const now = Date.now();
+    $('stat-fps').textContent = Math.round(frameCount * 1000 / (now - fpsTimer));
+    frameCount = 0; fpsTimer = now;
+  }, 1000);
+
+  // запуск камеры на всякий случай
+  fetch('/control/start', { method: 'POST' }).catch(() => {});
+</script>
+</body>
+</html>
